@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neural Network Playground — Train an MLP Live in Your Browser</title>
+<meta name="description" content="Interactive neural network playground: pick XOR, circles, moons, spiral or blobs, adjust hidden layers, learning rate and activation, and watch a from-scratch MLP learn its decision boundary live. No libraries, fully offline.">
+<style>
+  :root { --bg:#0b1020; --panel:#141b33; --text:#e8ecf8; --muted:#9aa7c7;
+          --accent:#ffb454; --accent2:#4cc9f0; --border:#26315a; }
+  body.light { --bg:#f4f6fc; --panel:#ffffff; --text:#17203c; --muted:#5a6785;
+               --border:#d5dcf0; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+         background:var(--bg); color:var(--text); transition:background .3s,color .3s; }
+  header { padding:20px 24px 4px; display:flex; justify-content:space-between;
+           align-items:flex-start; gap:16px; flex-wrap:wrap; }
+  h1 { margin:0; font-size:26px; }
+  header p { margin:6px 0 0; color:var(--muted); max-width:640px; }
+  main { display:grid; grid-template-columns:minmax(320px,560px) 300px; gap:18px;
+         padding:18px 24px 28px; align-items:start; }
+  @media (max-width:900px){ main{grid-template-columns:1fr;} }
+  .card { background:var(--panel); border:1px solid var(--border);
+          border-radius:14px; padding:16px; }
+  canvas#board { width:100%; aspect-ratio:1; border-radius:10px; display:block;
+                 cursor:crosshair; touch-action:none; }
+  canvas#loss { width:100%; height:110px; display:block; margin-top:12px; }
+  .stats { display:flex; gap:18px; margin-top:12px; flex-wrap:wrap;
+           font-variant-numeric:tabular-nums; }
+  .stats b { color:var(--accent); }
+  label { display:block; margin:14px 0 6px; font-size:13px; color:var(--muted); }
+  select, button { font:inherit; border-radius:8px; border:1px solid var(--border);
+                   background:var(--bg); color:var(--text); padding:8px 10px; }
+  select { width:100%; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:16px; }
+  button { cursor:pointer; }
+  button.primary { background:var(--accent); color:#201404; border-color:var(--accent);
+                   font-weight:600; }
+  button:hover { filter:brightness(1.12); }
+  .hint { font-size:13px; color:var(--muted); line-height:1.5; }
+  .val { color:var(--text); font-weight:600; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>🧠 Neural Network Playground</h1>
+    <p>Train a multilayer perceptron from scratch, live in your browser.
+       Pick a dataset, change the architecture, and watch the decision
+       boundary bend. Click the board to add your own points.</p>
+  </div>
+  <button id="theme" type="button">☀️ Light mode</button>
+</header>
+<main>
+  <section class="card">
+    <canvas id="board" width="560" height="560" aria-label="Decision boundary and data points"></canvas>
+    <canvas id="loss" width="560" height="110" aria-label="Loss curve"></canvas>
+    <div class="stats">
+      <span>Epoch <b id="epoch">0</b></span>
+      <span>Loss <b id="lossVal">–</b></span>
+      <span>Accuracy <b id="accVal">–</b></span>
+      <span>Points <b id="nVal">0</b></span>
+    </div>
+  </section>
+  <aside class="card">
+    <label for="dataset">Dataset</label>
+    <select id="dataset">
+      <option value="xor">XOR</option>
+      <option value="circles" selected>Circles</option>
+      <option value="moons">Moons</option>
+      <option value="spiral">Spiral (hard)</option>
+      <option value="blobs">Blobs (easy)</option>
+    </select>
+    <label for="layers">Hidden layers: <span class="val" id="layersVal">2</span></label>
+    <input id="layers" type="range" min="1" max="3" step="1" value="2">
+    <label for="neurons">Neurons per layer: <span class="val" id="neuronsVal">8</span></label>
+    <input id="neurons" type="range" min="2" max="16" step="1" value="8">
+    <label for="lr">Learning rate: <span class="val" id="lrVal">0.35</span></label>
+    <input id="lr" type="range" min="0.05" max="1" step="0.05" value="0.35">
+    <label for="activation">Activation</label>
+    <select id="activation">
+      <option value="tanh" selected>tanh</option>
+      <option value="relu">ReLU</option>
+      <option value="sigmoid">sigmoid</option>
+    </select>
+    <label for="brush">Click adds class</label>
+    <select id="brush">
+      <option value="0">Class 0 (orange)</option>
+      <option value="1">Class 1 (blue)</option>
+    </select>
+    <div class="row">
+      <button id="play" class="primary" type="button">⏸ Pause</button>
+      <button id="step" type="button">Step ×10</button>
+      <button id="reset" type="button">↺ Reset weights</button>
+      <button id="regen" type="button">New data</button>
+    </div>
+    <p class="hint">Same maths as the Python package in this repo: full-batch
+      gradient descent with momentum on binary cross-entropy, sigmoid output,
+      no ML libraries. Spiral usually needs more neurons and more epochs —
+      try 2×12 and let it run.</p>
+  </aside>
+</main>
+<script>
+"use strict";
+// Deterministic RNG so every visit starts from the same data and weights.
+function mulberry32(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;
+  let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;
+  return((t^t>>>14)>>>0)/4294967296;};}
+let rng=mulberry32(7);
+function gauss(){let u=0,v=0;while(!u)u=rng();while(!v)v=rng();
+  return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);}
+
+const EXTENT=1.25;
+function makeDataset(name,n=240){
+  const pts=[],labels=[];
+  for(let i=0;i<n;i++){
+    const label=i%2; let x,y;
+    if(name==="xor"){x=rng()*2-1;y=rng()*2-1;
+      if(Math.abs(x)<0.12||Math.abs(y)<0.12){x+=x>=0?0.18:-0.18;y+=y>=0?0.18:-0.18;}
+      pts.push([x,y]);labels.push((x>0)!==(y>0)?1:0);}
+    else if(name==="circles"){const r=(label?0.92:0.38)+gauss()*0.08,a=rng()*2*Math.PI;
+      pts.push([r*Math.cos(a),r*Math.sin(a)]);labels.push(label);}
+    else if(name==="moons"){const a=rng()*Math.PI;
+      if(!label){x=Math.cos(a);y=Math.sin(a)-0.25;}
+      else{x=1-Math.cos(a);y=-Math.sin(a)+0.45;}
+      pts.push([x*0.85-0.42+gauss()*0.08,y*0.85+gauss()*0.08]);labels.push(label);}
+    else if(name==="spiral"){const half=n/2,idx=Math.floor(i/2),t=idx/(half-1);
+      const a=t*3.2*Math.PI+label*Math.PI,r=0.12+0.85*t;
+      pts.push([r*Math.cos(a)+gauss()*0.048,r*Math.sin(a)+gauss()*0.048]);
+      labels.push(label);}
+    else{const c=label?[0.55,0.45]:[-0.55,-0.45];
+      pts.push([c[0]+gauss()*0.28,c[1]+gauss()*0.28]);labels.push(label);}
+  }
+  return{pts,labels};
+}
+
+const ACT={tanh:{f:z=>Math.tanh(z),d:(z,a)=>1-a*a},
+  relu:{f:z=>Math.max(0,z),d:z=>z>0?1:0},
+  sigmoid:{f:z=>1/(1+Math.exp(-Math.max(-30,Math.min(30,z)))),
+           d:(z,a)=>a*(1-a)}};
+
+class MLP{
+  constructor(hidden,activation,lr){
+    this.activation=activation;this.lr=lr;this.momentum=0.85;this.epoch=0;
+    const sizes=[2,...hidden,1];this.W=[];this.B=[];this.vW=[];this.vB=[];
+    for(let l=0;l<sizes.length-1;l++){
+      const scale=Math.sqrt(2/sizes[l]),W=[],vW=[];
+      for(let j=0;j<sizes[l+1];j++){const row=[],vrow=[];
+        for(let k=0;k<sizes[l];k++){row.push(gauss()*scale);vrow.push(0);}
+        W.push(row);vW.push(vrow);}
+      this.W.push(W);this.vW.push(vW);
+      this.B.push(new Array(sizes[l+1]).fill(0));
+      this.vB.push(new Array(sizes[l+1]).fill(0));
+    }
+  }
+  forward(p){
+    const zs=[],acts=[p];let cur=p;
+    for(let l=0;l<this.W.length;l++){
+      const z=this.W[l].map((row,j)=>row.reduce((s,w,k)=>s+w*cur[k],this.B[l][j]));
+      const last=l===this.W.length-1;
+      const a=z.map(v=>last?ACT.sigmoid.f(v):ACT[this.activation].f(v));
+      zs.push(z);acts.push(a);cur=a;
+    }
+    return{zs,acts};
+  }
+  proba(p){return this.forward(p).acts.at(-1)[0];}
+  trainEpoch(data){
+    const gW=this.W.map(layer=>layer.map(row=>row.map(()=>0)));
+    const gB=this.B.map(layer=>layer.map(()=>0));
+    let loss=0,correct=0;
+    data.pts.forEach((p,i)=>{
+      const y=data.labels[i],{zs,acts}=this.forward(p);
+      const prob=Math.min(1-1e-12,Math.max(1e-12,acts.at(-1)[0]));
+      loss+=-(y*Math.log(prob)+(1-y)*Math.log(1-prob));
+      if((prob>=0.5?1:0)===y)correct++;
+      let delta=[acts.at(-1)[0]-y];
+      for(let l=this.W.length-1;l>=0;l--){
+        delta.forEach((d,j)=>{gB[l][j]+=d;
+          acts[l].forEach((a,k)=>{gW[l][j][k]+=d*a;});});
+        if(l>0){const prev=[];
+          for(let k=0;k<acts[l].length;k++){
+            let back=0;delta.forEach((d,j)=>{back+=this.W[l][j][k]*d;});
+            prev.push(back*ACT[this.activation].d(zs[l-1][k],acts[l][k]));}
+          delta=prev;}
+      }
+    });
+    const n=data.pts.length;
+    for(let l=0;l<this.W.length;l++)
+      for(let j=0;j<this.W[l].length;j++){
+        this.vB[l][j]=this.momentum*this.vB[l][j]-this.lr*gB[l][j]/n;
+        this.B[l][j]+=this.vB[l][j];
+        for(let k=0;k<this.W[l][j].length;k++){
+          this.vW[l][j][k]=this.momentum*this.vW[l][j][k]-this.lr*gW[l][j][k]/n;
+          this.W[l][j][k]+=this.vW[l][j][k];
+        }
+      }
+    this.epoch++;
+    return{loss:loss/n,accuracy:correct/n};
+  }
+}
+
+const $=id=>document.getElementById(id);
+const board=$("board"),bctx=board.getContext("2d");
+const lossCanvas=$("loss"),lctx=lossCanvas.getContext("2d");
+let data,model,playing=true,history=[],lastStats={loss:NaN,accuracy:NaN};
+
+function rebuild(keepData){
+  rng=mulberry32(7);
+  if(!keepData)data=makeDataset($("dataset").value);
+  const hidden=new Array(+$("layers").value).fill(+$("neurons").value);
+  model=new MLP(hidden,$("activation").value,+$("lr").value);
+  history=[];lastStats={loss:NaN,accuracy:NaN};
+  draw();
+}
+function toPx(x,y){const s=board.width;
+  return[(x+EXTENT)/(2*EXTENT)*s,(EXTENT-y)/(2*EXTENT)*s];}
+function draw(){
+  const s=board.width,cells=56,cell=s/cells;
+  for(let r=0;r<cells;r++)for(let c=0;c<cells;c++){
+    const x=-EXTENT+2*EXTENT*(c+0.5)/cells,y=EXTENT-2*EXTENT*(r+0.5)/cells;
+    const p=model.proba([x,y]);
+    // orange (class 0) -> panel -> blue (class 1)
+    const t=Math.abs(p-0.5)*2;
+    bctx.fillStyle=p<0.5?`rgba(255,150,60,${0.12+0.5*t})`
+                        :`rgba(60,170,255,${0.12+0.5*t})`;
+    bctx.fillRect(c*cell,r*cell,cell+1,cell+1);
+  }
+  data.pts.forEach((p,i)=>{
+    const[px,py]=toPx(p[0],p[1]);
+    bctx.beginPath();bctx.arc(px,py,4.5,0,2*Math.PI);
+    bctx.fillStyle=data.labels[i]?"#4cc9f0":"#ffb454";bctx.fill();
+    bctx.lineWidth=1.4;bctx.strokeStyle="rgba(10,14,30,0.85)";bctx.stroke();
+  });
+  // loss curve
+  const w=lossCanvas.width,h=lossCanvas.height;
+  lctx.clearRect(0,0,w,h);
+  if(history.length>1){
+    const max=Math.max(...history)*1.05||1;
+    lctx.beginPath();
+    history.forEach((v,i)=>{
+      const x=i/(history.length-1)*w,y=h-6-(v/max)*(h-14);
+      i?lctx.lineTo(x,y):lctx.moveTo(x,y);});
+    lctx.strokeStyle="#ffb454";lctx.lineWidth=2;lctx.stroke();
+  }
+  $("epoch").textContent=model.epoch;
+  $("lossVal").textContent=isNaN(lastStats.loss)?"–":lastStats.loss.toFixed(4);
+  $("accVal").textContent=isNaN(lastStats.accuracy)?"–"
+    :(lastStats.accuracy*100).toFixed(1)+"%";
+  $("nVal").textContent=data.pts.length;
+}
+function tick(){
+  if(playing){
+    for(let i=0;i<4;i++)lastStats=model.trainEpoch(data);
+    history.push(lastStats.loss);
+    if(history.length>400)history.shift();
+    draw();
+  }
+  requestAnimationFrame(tick);
+}
+board.addEventListener("pointerdown",e=>{
+  const rect=board.getBoundingClientRect();
+  const x=((e.clientX-rect.left)/rect.width)*2*EXTENT-EXTENT;
+  const y=EXTENT-((e.clientY-rect.top)/rect.height)*2*EXTENT;
+  data.pts.push([x,y]);data.labels.push(+$("brush").value);draw();
+});
+$("dataset").addEventListener("change",()=>rebuild(false));
+$("activation").addEventListener("change",()=>rebuild(true));
+$("layers").addEventListener("input",e=>{$("layersVal").textContent=e.target.value;rebuild(true);});
+$("neurons").addEventListener("input",e=>{$("neuronsVal").textContent=e.target.value;rebuild(true);});
+$("lr").addEventListener("input",e=>{$("lrVal").textContent=(+e.target.value).toFixed(2);
+  model.lr=+e.target.value;});
+$("play").addEventListener("click",()=>{playing=!playing;
+  $("play").textContent=playing?"⏸ Pause":"▶ Play";});
+$("step").addEventListener("click",()=>{
+  for(let i=0;i<10;i++)lastStats=model.trainEpoch(data);
+  history.push(lastStats.loss);draw();});
+$("reset").addEventListener("click",()=>rebuild(true));
+$("regen").addEventListener("click",()=>{rng=mulberry32(Math.floor(Math.random()*1e9));
+  data=makeDataset($("dataset").value);rebuild(true);});
+$("theme").addEventListener("click",()=>{
+  const light=document.body.classList.toggle("light");
+  $("theme").textContent=light?"🌙 Dark mode":"☀️ Light mode";});
+rebuild(false);
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
