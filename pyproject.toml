@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neural-network-playground"
+version = "1.0.0"
+description = "Interactive neural network playground: train a multilayer perceptron from scratch live in the browser (animated decision boundary, loss curve, adjustable layers, learning rate and activation) with a matching pure-Python stdlib implementation, gradient-checked backpropagation, and XOR/circles/moons/spiral/blobs datasets. Fully offline, no ML libraries."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0"]
+
+[project.scripts]
+nnplayground = "nnplayground.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
